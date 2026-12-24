@@ -2,6 +2,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import dbConnect from "@/lib/db";
 import TravelerRecord from "@/lib/models/traveler.model";
+import "@/lib/models/user.model";
 import jwt from "jsonwebtoken";
 
 
