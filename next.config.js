@@ -3,6 +3,9 @@ const path = require('path');
 
 /** @type {import('next').NextConfig} */
 const nextConfig = {
+  experimental: {
+    serverComponentsExternalPackages: ['pdfkit'],
+  },
   webpack: (config, { isServer }) => {
     // Solo ejecutar esta lógica en el build del servidor
     if (isServer) {
@@ -12,6 +15,10 @@ const nextConfig = {
             {
               from: path.resolve(__dirname, 'node_modules/pdfkit/js/data'),
               to: path.resolve(__dirname, '.next/server/app/api/admin/send-report/data'),
+            },
+            {
+              from: path.resolve(__dirname, 'node_modules/pdfkit/js/data'),
+              to: path.resolve(__dirname, '.next/server/app/api/admin/reconcile-report/data'),
             },
           ],
         })

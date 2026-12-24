@@ -25,10 +25,12 @@ interface Traveler {
   breakfast: boolean;
   amountPaid: number;
   paymentMethod: string;
-  user: {
-    _id: string;
-    name: string;
-  };
+  user?: {
+    _id?: string;
+    name?: string;
+    firstName?: string;
+    lastName?: string;
+  } | null;
 }
 
 const allTableFields: (keyof Traveler | "actions")[] = [
@@ -109,7 +111,14 @@ const getFieldValue = (record: Traveler, field: keyof Traveler) => {
     return record[field] ? "Yes" : "No";
   }
   if (field === "user") {
-    return record.user ? record.user.name : "N/A";
+    if (!record.user) return "N/A";
+    const fullName =
+      record.user.name ||
+      [record.user.firstName, record.user.lastName]
+        .filter(Boolean)
+        .join(" ")
+        .trim();
+    return fullName || "N/A";
   }
 
   return record[field];

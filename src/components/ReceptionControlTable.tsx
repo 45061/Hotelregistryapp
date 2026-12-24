@@ -637,16 +637,13 @@ export default function ReceptionControlTable() {
     }
   };
 
-  // Función para guardar en base de datos, generar PDF y respaldar localmente
+  // Función para guardar primero en base de datos, respaldar localmente y luego generar PDF
   const handleGuardar = async () => {
     setGuardando(true);
-    const toastId = toast.loading("Guardando en base de datos y generando PDF...");
+    const toastId = toast.loading("Guardando en base de datos...");
 
     try {
-      // 1. Generar y descargar el PDF
-      generarPDF();
-
-      // 2. Construir el objeto consolidado
+      // 1. Construir el objeto consolidado
       const consolidated = {
         titulo: "CAJA RECEPCION",
         fecha,
@@ -677,7 +674,7 @@ export default function ReceptionControlTable() {
         },
       };
 
-      // 3. Guardar en Base de Datos MongoDB
+      // 2. Guardar primero en Base de Datos MongoDB y confirmar éxito antes de generar PDF
       const res = await fetch("/api/reception-control", {
         method: "POST",
         headers: {
@@ -691,7 +688,7 @@ export default function ReceptionControlTable() {
         throw new Error(resData.error || "No se pudo guardar en la base de datos");
       }
 
-      // 4. Guardar respaldo en localStorage
+      // 3. Guardar respaldo en localStorage
       try {
         const storageKey = `atamsa_reception_table_v3_${fecha}`;
         localStorage.setItem(
@@ -711,13 +708,16 @@ export default function ReceptionControlTable() {
       const jsonString = JSON.stringify(consolidated, null, 2);
       setConsolidatedJsonString(jsonString);
 
+      // 4. Generar y descargar el PDF únicamente tras confirmar el guardado en MongoDB
+      generarPDF();
+
       toast.success("¡Control de caja guardado en la base de datos y PDF descargado!", {
         id: toastId,
         duration: 4000,
       });
     } catch (error: any) {
       console.error("Error al guardar control de caja:", error);
-      toast.error(error.message || "Error al guardar en la base de datos", {
+      toast.error(error.message || "Error al guardar en la base de datos. No se generó el PDF.", {
         id: toastId,
       });
     } finally {
@@ -872,9 +872,10 @@ export default function ReceptionControlTable() {
           </button>
           <button
             type="button"
-            onClick={generarPDF}
-            className="px-3.5 py-2 text-xs sm:text-sm font-semibold text-stone-700 bg-white hover:bg-stone-50 border border-stone-300 rounded-lg transition-colors flex items-center gap-1.5 shadow-sm"
-            title="Descargar reporte en formato PDF"
+            onClick={handleGuardar}
+            disabled={guardando}
+            className="px-3.5 py-2 text-xs sm:text-sm font-semibold text-stone-700 bg-white hover:bg-stone-50 disabled:opacity-60 disabled:cursor-not-allowed border border-stone-300 rounded-lg transition-colors flex items-center gap-1.5 shadow-sm"
+            title="Guardar en Base de Datos y descargar reporte en formato PDF"
           >
             <svg
               xmlns="http://www.w3.org/2000/svg"
@@ -890,7 +891,7 @@ export default function ReceptionControlTable() {
                 d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"
               />
             </svg>
-            <span>PDF</span>
+            <span>{guardando ? "Guardando..." : "PDF"}</span>
           </button>
           <button
             type="button"
@@ -1350,10 +1351,11 @@ export default function ReceptionControlTable() {
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={generarPDF}
-                  className="px-3 py-1.5 text-xs font-semibold text-rose-700 bg-rose-50 hover:bg-rose-100 rounded-lg border border-rose-200 transition-colors flex items-center gap-1"
+                  onClick={handleGuardar}
+                  disabled={guardando}
+                  className="px-3 py-1.5 text-xs font-semibold text-rose-700 bg-rose-50 hover:bg-rose-100 disabled:opacity-60 disabled:cursor-not-allowed rounded-lg border border-rose-200 transition-colors flex items-center gap-1"
                 >
-                  Descargar PDF
+                  {guardando ? "Guardando..." : "Descargar PDF"}
                 </button>
                 <button
                   type="button"
