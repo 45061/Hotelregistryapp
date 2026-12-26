@@ -4,6 +4,9 @@ import {
   RoomComparison,
   RoomMatchStatus,
   SingleReconciliation,
+  TravelerReconciliation,
+  TravelerRoomComparison,
+  TravelerRoomMatchStatus,
   formatCOP,
 } from "./reconciliation";
 
@@ -31,6 +34,21 @@ function statusLabel(status: RoomMatchStatus): string {
   }
 }
 
+function travelerStatusLabel(status: TravelerRoomMatchStatus): string {
+  switch (status) {
+    case "CONCUERDA":
+      return "Concuerda";
+    case "DIFERENCIA_MONTO":
+      return "Diferencia de monto";
+    case "DIFERENCIA_MEDIO_PAGO":
+      return "Diferencia de medio de pago";
+    case "SOLO_EN_VIAJEROS":
+      return "Solo en Viajeros (sin pago en Caja)";
+    case "SOLO_EN_CAJA":
+      return "Solo en Caja (sin registro viajero)";
+  }
+}
+
 function formatMethodMap(map: Record<string, number>): string {
   const entries = Object.entries(map);
   if (entries.length === 0) return "-";
@@ -40,21 +58,26 @@ function formatMethodMap(map: Record<string, number>): string {
 export function buildReconciliationEmailSubject(
   report: FullReconciliationReport
 ): string {
+  const debtTag =
+    report.travelerReconciliation.summary.pendingDebtsCount > 0
+      ? ` | ${report.travelerReconciliation.summary.pendingDebtsCount} DEBE`
+      : "";
+
   if (report.scenario === "NO_CONTROL_FOUND") {
-    return `[ALERTA - SIN CONTROL DE CAJA] Cruce Diario - ${report.controlDate}`;
+    return `[ALERTA - SIN CONTROL DE CAJA${debtTag}] Cruce Diario - ${report.controlDate}`;
   }
 
   const resultTag = report.overallConcuerda ? "CONCUERDA" : "CON DIFERENCIAS";
 
   if (report.scenario === "MULTIPLE_CONTROLS_ALERT") {
-    return `[ALERTA - ${report.controlsFoundCount} CONTROLES | ${resultTag}] Cruce de Caja - ${report.controlDate}`;
+    return `[ALERTA - ${report.controlsFoundCount} CONTROLES | ${resultTag}${debtTag}] Cruce de Caja - ${report.controlDate}`;
   }
 
   if (report.scenario === "TWO_CONTROLS") {
-    return `[2 CONTROLES | ${resultTag}] Cruce de Caja - ${report.controlDate}`;
+    return `[2 CONTROLES | ${resultTag}${debtTag}] Cruce de Caja - ${report.controlDate}`;
   }
 
-  return `[${resultTag}] Cruce de Caja vs Control Recepción - ${report.controlDate}`;
+  return `[${resultTag}${debtTag}] Cruce de Caja, Control y Viajeros - ${report.controlDate}`;
 }
 
 function renderRoomRowHtml(room: RoomComparison, isDiscrepancy: boolean): string {
@@ -528,6 +551,345 @@ function renderNoControlCajaSummaryHtml(report: FullReconciliationReport): strin
   `;
 }
 
+function renderTravelerRoomRowHtml(
+  room: TravelerRoomComparison,
+  isDiscrepancy: boolean
+): string {
+  const badgeColor = isDiscrepancy
+    ? room.status === "DIFERENCIA_MEDIO_PAGO"
+      ? "background:#FEF3C7;color:#92400E;"
+      : "background:#FEE2E2;color:#991B1B;"
+    : "background:#DCFCE7;color:#166534;";
+
+  const travelerDetail =
+    room.travelerItems.length > 0
+      ? room.travelerItems
+          .map(
+            (t) =>
+              `<strong>${escapeHtml(t.travelerName)}</strong> — ${escapeHtml(
+                t.method
+              )} ${escapeHtml(formatCOP(t.amount))} (${escapeHtml(
+                t.reservationLocation
+              )}, Reg: ${escapeHtml(t.userName)})`
+          )
+          .join("<br/>")
+      : "<span style='color:#6B7280;'>Sin registro de viajero en este turno</span>";
+
+  const cajaDetail =
+    room.cajaItems.length > 0
+      ? room.cajaItems
+          .map(
+            (i) =>
+              `${escapeHtml(i.method)} ${escapeHtml(formatCOP(i.amount))} (${escapeHtml(
+                i.concept || i.reasonOfPay
+              )} - ${escapeHtml(i.userName)})`
+          )
+          .join("<br/>")
+      : "<span style='color:#6B7280;'>Sin pago de habitación en Caja</span>";
+
+  const controlCell =
+    room.controlTotal !== null
+      ? escapeHtml(formatCOP(room.controlTotal))
+      : "<span style='color:#6B7280;'>Sin control</span>";
+
+  return `
+    <tr>
+      <td style="padding:8px;border:1px solid #E5E7EB;font-weight:600;">${escapeHtml(
+        room.hotel
+      )}</td>
+      <td style="padding:8px;border:1px solid #E5E7EB;">${escapeHtml(room.roomLabel)}</td>
+      <td style="padding:8px;border:1px solid #E5E7EB;">
+        <span style="display:inline-block;padding:2px 8px;border-radius:12px;font-size:11px;font-weight:700;${badgeColor}">
+          ${escapeHtml(travelerStatusLabel(room.status))}
+        </span>
+      </td>
+      <td style="padding:8px;border:1px solid #E5E7EB;text-align:right;font-family:monospace;">${escapeHtml(
+        formatCOP(room.travelerTotal)
+      )}</td>
+      <td style="padding:8px;border:1px solid #E5E7EB;text-align:right;font-family:monospace;">${escapeHtml(
+        formatCOP(room.cajaTotal)
+      )}</td>
+      <td style="padding:8px;border:1px solid #E5E7EB;text-align:right;font-family:monospace;">${controlCell}</td>
+      <td style="padding:8px;border:1px solid #E5E7EB;text-align:right;font-family:monospace;font-weight:700;color:${
+        room.difference === 0 ? "#166534" : "#991B1B"
+      };">${escapeHtml(formatCOP(room.difference))}</td>
+      <td style="padding:8px;border:1px solid #E5E7EB;font-size:12px;">
+        <strong>Viajeros:</strong> ${travelerDetail}<br/>
+        <strong>Caja (Hab.):</strong> ${cajaDetail}
+        ${
+          isDiscrepancy && room.observations.length > 0
+            ? `<div style="margin-top:4px;color:#991B1B;"><em>${escapeHtml(
+                room.observations.join(" ")
+              )}</em></div>`
+            : ""
+        }
+      </td>
+    </tr>
+  `;
+}
+
+function renderTravelerReconciliationHtml(tr: TravelerReconciliation): string {
+  const statusBadge = tr.concuerda
+    ? `<span style="background:#DCFCE7;color:#166534;padding:4px 10px;border-radius:14px;font-weight:700;font-size:12px;">CONCUERDA 100%</span>`
+    : `<span style="background:#FEE2E2;color:#991B1B;padding:4px 10px;border-radius:14px;font-weight:700;font-size:12px;">CON DIFERENCIAS (${tr.discrepancyRooms.length})</span>`;
+
+  const pendingDebtsBlock =
+    tr.pendingDebts.length > 0
+      ? `
+        <div style="margin-bottom:20px;padding:14px 16px;border-radius:8px;background:#FEF9C3;border:2px solid #CA8A04;">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
+            <h3 style="margin:0;font-size:15px;color:#854D0E;">
+              ⚠ SEGUIMIENTO REQUERIDO — Pagos Pendientes ("Debe") en Registro de Viajeros (${
+                tr.summary.pendingDebtsCount
+              })
+            </h3>
+            <span style="background:#CA8A04;color:#FFFFFF;padding:3px 10px;border-radius:12px;font-size:12px;font-weight:700;">
+              Total Pendiente: ${escapeHtml(formatCOP(tr.summary.pendingDebtsTotal))}
+            </span>
+          </div>
+          <p style="margin:0 0 10px 0;font-size:12px;color:#713F12;">
+            Estos viajeros fueron registrados con método de pago <strong>"Debe"</strong> (no se suman como faltante de Caja). Se resaltan para hacer seguimiento directo con el recepcionista que los registró:
+          </p>
+          <table style="width:100%;border-collapse:collapse;font-size:12px;background:#FFFFFF;">
+            <thead>
+              <tr style="background:#FDE047;color:#713F12;">
+                <th style="padding:8px;border:1px solid #CA8A04;text-align:left;">Recepcionista que Registró</th>
+                <th style="padding:8px;border:1px solid #CA8A04;text-align:left;">Hotel</th>
+                <th style="padding:8px;border:1px solid #CA8A04;text-align:left;">Habitación</th>
+                <th style="padding:8px;border:1px solid #CA8A04;text-align:left;">Nombre del Viajero</th>
+                <th style="padding:8px;border:1px solid #CA8A04;text-align:right;">Valor Pendiente</th>
+                <th style="padding:8px;border:1px solid #CA8A04;text-align:left;">Canal / Hora</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${tr.pendingDebts
+                .map(
+                  (d) => `
+                  <tr>
+                    <td style="padding:8px;border:1px solid #E5E7EB;font-weight:700;color:#854D0E;">${escapeHtml(
+                      d.userName
+                    )}</td>
+                    <td style="padding:8px;border:1px solid #E5E7EB;font-weight:600;">${escapeHtml(
+                      d.hotel
+                    )}</td>
+                    <td style="padding:8px;border:1px solid #E5E7EB;font-weight:700;">${escapeHtml(
+                      d.roomLabel
+                    )}</td>
+                    <td style="padding:8px;border:1px solid #E5E7EB;font-weight:600;">${escapeHtml(
+                      d.travelerName
+                    )}</td>
+                    <td style="padding:8px;border:1px solid #E5E7EB;text-align:right;font-family:monospace;font-weight:700;color:#991B1B;">${escapeHtml(
+                      formatCOP(d.amount)
+                    )}</td>
+                    <td style="padding:8px;border:1px solid #E5E7EB;">${escapeHtml(
+                      d.reservationLocation
+                    )} (${d.reservedNights} noches) — ${escapeHtml(d.arrivalTime)}</td>
+                  </tr>
+                `
+                )
+                .join("")}
+            </tbody>
+          </table>
+        </div>
+      `
+      : `
+        <div style="margin-bottom:16px;padding:10px 14px;border-radius:6px;background:#F0FDF4;border:1px solid #BBF7D0;font-size:12px;color:#166534;">
+          <strong>Pagos Pendientes ("Debe"):</strong> No hay viajeros registrados con pago pendiente ("Debe") en este turno.
+        </div>
+      `;
+
+  const hotelRows = tr.hotelSummaries
+    .map(
+      (h) => `
+      <tr>
+        <td style="padding:8px;border:1px solid #E5E7EB;font-weight:600;">${escapeHtml(h.hotel)}</td>
+        <td style="padding:8px;border:1px solid #E5E7EB;text-align:right;font-family:monospace;">${escapeHtml(
+          formatCOP(h.travelerTotal)
+        )}</td>
+        <td style="padding:8px;border:1px solid #E5E7EB;text-align:right;font-family:monospace;">${escapeHtml(
+          formatCOP(h.cajaTotal)
+        )}</td>
+        <td style="padding:8px;border:1px solid #E5E7EB;text-align:right;font-family:monospace;font-weight:700;color:${
+          h.difference === 0 ? "#166534" : "#991B1B"
+        };">${escapeHtml(formatCOP(h.difference))}</td>
+        <td style="padding:8px;border:1px solid #E5E7EB;text-align:center;color:#166534;font-weight:600;">${
+          h.matchedRooms
+        }</td>
+        <td style="padding:8px;border:1px solid #E5E7EB;text-align:center;color:${
+          h.discrepancyRooms > 0 ? "#991B1B" : "#166534"
+        };font-weight:600;">${h.discrepancyRooms}</td>
+        <td style="padding:8px;border:1px solid #E5E7EB;text-align:center;color:${
+          h.pendingDebtsCount > 0 ? "#854D0E" : "#6B7280"
+        };font-weight:600;">${h.pendingDebtsCount} (${escapeHtml(
+        formatCOP(h.pendingDebtsTotal)
+      )})</td>
+      </tr>
+    `
+    )
+    .join("");
+
+  const discrepancyRows =
+    tr.discrepancyRooms.length > 0
+      ? tr.discrepancyRooms
+          .map((r) => renderTravelerRoomRowHtml(r, true))
+          .join("")
+      : `<tr><td colspan="8" style="padding:12px;border:1px solid #E5E7EB;text-align:center;color:#166534;font-weight:600;">No se encontraron diferencias entre Registro de Viajeros y Caja (Habitación).</td></tr>`;
+
+  const matchedRows =
+    tr.matchedRooms.length > 0
+      ? tr.matchedRooms.map((r) => renderTravelerRoomRowHtml(r, false)).join("")
+      : `<tr><td colspan="8" style="padding:12px;border:1px solid #E5E7EB;text-align:center;color:#6B7280;">No hay habitaciones con coincidencia entre Viajeros y Caja en este turno.</td></tr>`;
+
+  const methodRows = tr.byMethod
+    .map(
+      (m) => `
+      <tr>
+        <td style="padding:7px 8px;border:1px solid #E5E7EB;">${escapeHtml(m.method)}</td>
+        <td style="padding:7px 8px;border:1px solid #E5E7EB;text-align:right;font-family:monospace;">${escapeHtml(
+          formatCOP(m.controlTotal)
+        )}</td>
+        <td style="padding:7px 8px;border:1px solid #E5E7EB;text-align:right;font-family:monospace;">${escapeHtml(
+          formatCOP(m.cajaTotal)
+        )}</td>
+        <td style="padding:7px 8px;border:1px solid #E5E7EB;text-align:right;font-family:monospace;font-weight:700;color:${
+          m.difference === 0 ? "#166534" : "#991B1B"
+        };">${escapeHtml(formatCOP(m.difference))}</td>
+      </tr>
+    `
+    )
+    .join("");
+
+  return `
+    <div style="margin-top:26px;border:2px solid #1E6C46;border-radius:8px;overflow:hidden;background:#FFFFFF;">
+      <div style="background:#E6F2EC;padding:14px 16px;border-bottom:1px solid #BBF7D0;">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+          <h2 style="margin:0;font-size:16px;color:#1E6C46;">
+            Cruce de Registro de Viajeros vs Caja (Solo Habitación)
+          </h2>
+          ${statusBadge}
+        </div>
+        <p style="margin:6px 0 0 0;font-size:12px;color:#374151;">
+          Compara los viajeros registrados en el turno (excluyendo pagos marcados como <strong>"Debe"</strong>) contra los pagos en Caja con motivo <strong>"Habitacion"</strong>, mostrando también la columna de referencia del Control de Recepción.
+          ${
+            tr.summary.cajaExcludedNonRoomTotal > 0
+              ? `<br/><em>Nota: Se excluyeron ${escapeHtml(
+                  formatCOP(tr.summary.cajaExcludedNonRoomTotal)
+                )} de Caja correspondientes a Consumibles / Inyección.</em>`
+              : ""
+          }
+        </p>
+      </div>
+
+      <div style="padding:16px;">
+        ${pendingDebtsBlock}
+
+        <h3 style="margin:0 0 10px 0;font-size:14px;color:#1E6C46;">1. Resumen General (Viajeros Pagados vs Caja Habitación)</h3>
+        <table style="width:100%;border-collapse:collapse;font-size:13px;margin-bottom:18px;">
+          <thead>
+            <tr style="background:#1E6C46;color:#FFFFFF;">
+              <th style="padding:8px;border:1px solid #1E6C46;text-align:left;">Concepto</th>
+              <th style="padding:8px;border:1px solid #1E6C46;text-align:right;">Registro Viajeros (Pagado)</th>
+              <th style="padding:8px;border:1px solid #1E6C46;text-align:right;">Caja (Motivo Habitación)</th>
+              <th style="padding:8px;border:1px solid #1E6C46;text-align:right;">Diferencia (Caja - Viajeros)</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td style="padding:8px;border:1px solid #E5E7EB;font-weight:600;">Total Habitaciones</td>
+              <td style="padding:8px;border:1px solid #E5E7EB;text-align:right;font-family:monospace;">${escapeHtml(
+                formatCOP(tr.summary.travelersPaidTotal)
+              )}</td>
+              <td style="padding:8px;border:1px solid #E5E7EB;text-align:right;font-family:monospace;">${escapeHtml(
+                formatCOP(tr.summary.cajaRoomTotal)
+              )}</td>
+              <td style="padding:8px;border:1px solid #E5E7EB;text-align:right;font-family:monospace;font-weight:700;color:${
+                tr.summary.diferenciaCajaVsViajeros === 0 ? "#166534" : "#991B1B"
+              };">${escapeHtml(formatCOP(tr.summary.diferenciaCajaVsViajeros))}</td>
+            </tr>
+          </tbody>
+        </table>
+
+        <h3 style="margin:0 0 10px 0;font-size:14px;color:#1E6C46;">2. Resumen de Viajeros vs Caja por Hotel</h3>
+        <table style="width:100%;border-collapse:collapse;font-size:12px;margin-bottom:18px;">
+          <thead>
+            <tr style="background:#E6F2EC;color:#1E6C46;">
+              <th style="padding:8px;border:1px solid #D1D5DB;text-align:left;">Hotel / Sede</th>
+              <th style="padding:8px;border:1px solid #D1D5DB;text-align:right;">Viajeros (Pagado)</th>
+              <th style="padding:8px;border:1px solid #D1D5DB;text-align:right;">Caja (Habitación)</th>
+              <th style="padding:8px;border:1px solid #D1D5DB;text-align:right;">Diferencia</th>
+              <th style="padding:8px;border:1px solid #D1D5DB;text-align:center;">Concuerdan</th>
+              <th style="padding:8px;border:1px solid #D1D5DB;text-align:center;">Diferencias</th>
+              <th style="padding:8px;border:1px solid #D1D5DB;text-align:center;">Pendientes "Debe"</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${
+              hotelRows ||
+              `<tr><td colspan="7" style="padding:10px;border:1px solid #E5E7EB;text-align:center;color:#6B7280;">Sin movimientos de viajeros ni pagos de habitación.</td></tr>`
+            }
+          </tbody>
+        </table>
+
+        <h3 style="margin:0 0 10px 0;font-size:14px;color:#991B1B;">3. Diferencias Encontradas (Viajeros vs Caja Habitación: ${
+          tr.discrepancyRooms.length
+        })</h3>
+        <table style="width:100%;border-collapse:collapse;font-size:12px;margin-bottom:18px;">
+          <thead>
+            <tr style="background:#FEE2E2;color:#991B1B;">
+              <th style="padding:8px;border:1px solid #FECACA;text-align:left;">Hotel</th>
+              <th style="padding:8px;border:1px solid #FECACA;text-align:left;">Habitación</th>
+              <th style="padding:8px;border:1px solid #FECACA;text-align:left;">Estado</th>
+              <th style="padding:8px;border:1px solid #FECACA;text-align:right;">Viajeros</th>
+              <th style="padding:8px;border:1px solid #FECACA;text-align:right;">Caja (Hab.)</th>
+              <th style="padding:8px;border:1px solid #FECACA;text-align:right;">Ref. Control</th>
+              <th style="padding:8px;border:1px solid #FECACA;text-align:right;">Dif. (Caja-Viaj.)</th>
+              <th style="padding:8px;border:1px solid #FECACA;text-align:left;">Detalle y Observación</th>
+            </tr>
+          </thead>
+          <tbody>${discrepancyRows}</tbody>
+        </table>
+
+        <h3 style="margin:0 0 10px 0;font-size:14px;color:#166534;">4. Habitaciones que Concuerdan (Viajeros vs Caja Habitación: ${
+          tr.matchedRooms.length
+        })</h3>
+        <table style="width:100%;border-collapse:collapse;font-size:12px;margin-bottom:18px;">
+          <thead>
+            <tr style="background:#DCFCE7;color:#166534;">
+              <th style="padding:8px;border:1px solid #BBF7D0;text-align:left;">Hotel</th>
+              <th style="padding:8px;border:1px solid #BBF7D0;text-align:left;">Habitación</th>
+              <th style="padding:8px;border:1px solid #BBF7D0;text-align:left;">Estado</th>
+              <th style="padding:8px;border:1px solid #BBF7D0;text-align:right;">Viajeros</th>
+              <th style="padding:8px;border:1px solid #BBF7D0;text-align:right;">Caja (Hab.)</th>
+              <th style="padding:8px;border:1px solid #BBF7D0;text-align:right;">Ref. Control</th>
+              <th style="padding:8px;border:1px solid #BBF7D0;text-align:right;">Diferencia</th>
+              <th style="padding:8px;border:1px solid #BBF7D0;text-align:left;">Detalle</th>
+            </tr>
+          </thead>
+          <tbody>${matchedRows}</tbody>
+        </table>
+
+        <h3 style="margin:0 0 10px 0;font-size:14px;color:#1E6C46;">5. Comparativo por Medio de Pago (Viajeros vs Caja Habitación)</h3>
+        <table style="width:100%;border-collapse:collapse;font-size:12px;">
+          <thead>
+            <tr style="background:#E6F2EC;color:#1E6C46;">
+              <th style="padding:8px;border:1px solid #D1D5DB;text-align:left;">Medio de Pago</th>
+              <th style="padding:8px;border:1px solid #D1D5DB;text-align:right;">Registro Viajeros</th>
+              <th style="padding:8px;border:1px solid #D1D5DB;text-align:right;">Caja (Habitación)</th>
+              <th style="padding:8px;border:1px solid #D1D5DB;text-align:right;">Diferencia</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${
+              methodRows ||
+              `<tr><td colspan="4" style="padding:10px;border:1px solid #E5E7EB;text-align:center;color:#6B7280;">Sin movimientos por medio de pago.</td></tr>`
+            }
+          </tbody>
+        </table>
+      </div>
+    </div>
+  `;
+}
+
 export function buildReconciliationEmailHtml(
   report: FullReconciliationReport
 ): string {
@@ -574,23 +936,28 @@ export function buildReconciliationEmailHtml(
       .join("");
   }
 
+  const travelerSectionHtml = renderTravelerReconciliationHtml(
+    report.travelerReconciliation
+  );
+
   return `
     <!DOCTYPE html>
     <html lang="es">
     <head><meta charset="UTF-8" /></head>
     <body style="margin:0;padding:0;background:#F3F4F6;font-family:Arial,Helvetica,sans-serif;color:#1F2937;">
-      <div style="max-width:960px;margin:0 auto;padding:20px;">
+      <div style="max-width:980px;margin:0 auto;padding:20px;">
         <div style="background:#1E6C46;color:#FFFFFF;padding:20px 24px;border-radius:10px 10px 0 0;border-bottom:4px solid #FFE600;">
-          <h1 style="margin:0;font-size:20px;letter-spacing:0.5px;">ATAMSA — Informe de Cruce de Caja vs Control de Recepción</h1>
+          <h1 style="margin:0;font-size:20px;letter-spacing:0.5px;">ATAMSA — Informe de Cruce: Caja, Control de Recepción y Registro de Viajeros</h1>
           <p style="margin:6px 0 0 0;font-size:13px;opacity:0.95;">
             <strong>Fecha Control de Recepción:</strong> ${escapeHtml(report.controlDate)}<br/>
-            <strong>Ventana de Caja comparada:</strong> ${escapeHtml(report.windowLabel)}
+            <strong>Ventana comparada:</strong> ${escapeHtml(report.windowLabel)}
           </p>
         </div>
 
         <div style="background:#FFFFFF;padding:18px 24px;border-radius:0 0 10px 10px;border:1px solid #E5E7EB;border-top:none;">
           ${alertBanner}
           ${bodyContent}
+          ${travelerSectionHtml}
           <p style="margin-top:24px;font-size:11px;color:#6B7280;text-align:center;">
             Reporte generado automáticamente por el sistema ATAMSA. Se adjunta copia en PDF para archivo y auditoría.
           </p>
@@ -872,6 +1239,200 @@ function renderSingleReconciliationPdf(
   );
 }
 
+function renderTravelerReconciliationPdf(
+  doc: PDFKit.PDFDocument,
+  tr: TravelerReconciliation
+) {
+  doc.addPage();
+  doc
+    .font("Helvetica-Bold")
+    .fontSize(13)
+    .fillColor("#1E6C46")
+    .text("CRUCE: REGISTRO DE VIAJEROS VS CAJA (SOLO HABITACION)");
+
+  doc
+    .font("Helvetica")
+    .fontSize(9)
+    .fillColor("#374151")
+    .text(
+      `Estado: ${
+        tr.concuerda
+          ? "CONCUERDA 100%"
+          : `CON DIFERENCIAS (${tr.discrepancyRooms.length})`
+      }  |  Pendientes "Debe": ${tr.summary.pendingDebtsCount} (${formatCOP(
+        tr.summary.pendingDebtsTotal
+      )})`
+    );
+  if (tr.summary.cajaExcludedNonRoomTotal > 0) {
+    doc.text(
+      `Nota: Se excluyeron ${formatCOP(
+        tr.summary.cajaExcludedNonRoomTotal
+      )} de Caja correspondientes a Consumibles / Inyeccion.`
+    );
+  }
+  doc.moveDown(0.6);
+
+  // Bloque resaltado de Pagos Pendientes ("Debe")
+  ensurePdfSpace(doc, 65);
+  if (tr.pendingDebts.length > 0) {
+    doc
+      .font("Helvetica-Bold")
+      .fontSize(10.5)
+      .fillColor("#92400E")
+      .text(
+        `SEGUIMIENTO REQUERIDO - PAGOS PENDIENTES "DEBE" (${tr.summary.pendingDebtsCount} | Total: ${formatCOP(
+          tr.summary.pendingDebtsTotal
+        )})`
+      );
+    doc.moveDown(0.3);
+    drawPdfTable(
+      doc,
+      ["Recepcionista", "Hotel", "Hab.", "Nombre del Viajero", "Valor Pend.", "Canal / Hora"],
+      tr.pendingDebts.map((d) => [
+        d.userName,
+        d.hotel,
+        d.roomNumber,
+        d.travelerName,
+        formatCOP(d.amount),
+        `${d.reservationLocation} (${d.arrivalTime})`,
+      ]),
+      [95, 72, 38, 130, 75, 105],
+      "#CA8A04",
+      "#FFFFFF"
+    );
+  } else {
+    doc
+      .font("Helvetica")
+      .fontSize(9)
+      .fillColor("#166534")
+      .text('Pagos Pendientes ("Debe"): Sin viajeros pendientes en este turno.');
+    doc.moveDown(0.5);
+  }
+
+  // 1. Resumen General
+  ensurePdfSpace(doc, 50);
+  doc
+    .font("Helvetica-Bold")
+    .fontSize(10)
+    .fillColor("#1E6C46")
+    .text("1. Resumen General (Viajeros Pagados vs Caja Habitacion)");
+  doc.moveDown(0.3);
+  drawPdfTable(
+    doc,
+    ["Concepto", "Viajeros (Pagado)", "Caja (Habitacion)", "Diferencia"],
+    [
+      [
+        "Total Habitaciones",
+        formatCOP(tr.summary.travelersPaidTotal),
+        formatCOP(tr.summary.cajaRoomTotal),
+        formatCOP(tr.summary.diferenciaCajaVsViajeros),
+      ],
+    ],
+    [175, 115, 115, 110]
+  );
+
+  // 2. Resumen por Hotel
+  ensurePdfSpace(doc, 50);
+  doc
+    .font("Helvetica-Bold")
+    .fontSize(10)
+    .fillColor("#1E6C46")
+    .text("2. Resumen por Hotel (Viajeros vs Caja Habitacion)");
+  doc.moveDown(0.3);
+  drawPdfTable(
+    doc,
+    ["Hotel", "Viajeros", "Caja Hab.", "Dif.", "Ok", "Dif.#", "Debe"],
+    tr.hotelSummaries.length > 0
+      ? tr.hotelSummaries.map((h) => [
+          h.hotel,
+          formatCOP(h.travelerTotal),
+          formatCOP(h.cajaTotal),
+          formatCOP(h.difference),
+          String(h.matchedRooms),
+          String(h.discrepancyRooms),
+          `${h.pendingDebtsCount} (${formatCOP(h.pendingDebtsTotal)})`,
+        ])
+      : [["Sin movimientos", "$ 0", "$ 0", "$ 0", "0", "0", "0 ($ 0)"]],
+    [95, 80, 80, 75, 35, 35, 115]
+  );
+
+  // 3. Diferencias Encontradas
+  ensurePdfSpace(doc, 50);
+  doc
+    .font("Helvetica-Bold")
+    .fontSize(10)
+    .fillColor("#991B1B")
+    .text(`3. Diferencias Encontradas (${tr.discrepancyRooms.length})`);
+  doc.moveDown(0.3);
+  drawPdfTable(
+    doc,
+    ["Hotel", "Hab.", "Estado", "Viajeros", "Caja", "Control", "Observacion"],
+    tr.discrepancyRooms.length > 0
+      ? tr.discrepancyRooms.map((r) => [
+          r.hotel,
+          r.roomNumber,
+          travelerStatusLabel(r.status),
+          formatCOP(r.travelerTotal),
+          formatCOP(r.cajaTotal),
+          r.controlTotal !== null ? formatCOP(r.controlTotal) : "N/A",
+          r.observations.join(" "),
+        ])
+      : [["-", "-", "Sin diferencias", "$ 0", "$ 0", "-", "Viajeros y Caja coinciden."]],
+    [68, 36, 86, 62, 62, 62, 139],
+    "#991B1B",
+    "#FFFFFF"
+  );
+
+  // 4. Habitaciones que Concuerdan
+  ensurePdfSpace(doc, 50);
+  doc
+    .font("Helvetica-Bold")
+    .fontSize(10)
+    .fillColor("#166534")
+    .text(`4. Habitaciones que Concuerdan (${tr.matchedRooms.length})`);
+  doc.moveDown(0.3);
+  drawPdfTable(
+    doc,
+    ["Hotel", "Hab.", "Viajero(s)", "Medio", "Viajeros", "Caja", "Control"],
+    tr.matchedRooms.length > 0
+      ? tr.matchedRooms.map((r) => [
+          r.hotel,
+          r.roomNumber,
+          r.travelerItems.map((t) => t.travelerName).join(" / "),
+          formatMethodMap(r.cajaByMethod),
+          formatCOP(r.travelerTotal),
+          formatCOP(r.cajaTotal),
+          r.controlTotal !== null ? formatCOP(r.controlTotal) : "N/A",
+        ])
+      : [["-", "-", "Sin coincidencias", "-", "$ 0", "$ 0", "-"]],
+    [70, 36, 124, 95, 65, 65, 60],
+    "#166534",
+    "#FFFFFF"
+  );
+
+  // 5. Comparativo por Medio de Pago
+  ensurePdfSpace(doc, 50);
+  doc
+    .font("Helvetica-Bold")
+    .fontSize(10)
+    .fillColor("#1E6C46")
+    .text("5. Comparativo por Medio de Pago (Viajeros vs Caja Habitacion)");
+  doc.moveDown(0.3);
+  drawPdfTable(
+    doc,
+    ["Medio de Pago", "Viajeros (Pagado)", "Caja (Habitacion)", "Diferencia"],
+    tr.byMethod.length > 0
+      ? tr.byMethod.map((m) => [
+          m.method,
+          formatCOP(m.controlTotal),
+          formatCOP(m.cajaTotal),
+          formatCOP(m.difference),
+        ])
+      : [["Sin movimientos", "$ 0", "$ 0", "$ 0"]],
+    [175, 115, 115, 110]
+  );
+}
+
 export function generateReconciliationPdf(
   report: FullReconciliationReport
 ): Promise<Buffer> {
@@ -890,15 +1451,15 @@ export function generateReconciliationPdf(
     doc
       .fillColor("#FFFFFF")
       .font("Helvetica-Bold")
-      .fontSize(14)
-      .text("ATAMSA - INFORME DE CRUCE DE CAJA VS CONTROL DE RECEPCION", 40, 16, {
+      .fontSize(13)
+      .text("ATAMSA - CRUCE: CAJA, CONTROL RECEPCION Y REGISTRO VIAJEROS", 40, 16, {
         align: "center",
       });
     doc
       .font("Helvetica")
       .fontSize(9)
       .text(
-        `Fecha Control: ${report.controlDate}   |   Ventana Caja: ${report.windowLabel}`,
+        `Fecha Control: ${report.controlDate}   |   Ventana: ${report.windowLabel}`,
         40,
         38,
         { align: "center" }
@@ -995,6 +1556,9 @@ export function generateReconciliationPdf(
         renderSingleReconciliationPdf(doc, rec, title);
       });
     }
+
+    // Sección siempre incluida: Registro de Viajeros vs Caja (Habitación) + Pagos Pendientes ("Debe")
+    renderTravelerReconciliationPdf(doc, report.travelerReconciliation);
 
     doc.end();
   });
