@@ -5,6 +5,7 @@ import Payment from "@/lib/models/payment.model";
 import Withdraw from "@/lib/models/withdraw.model";
 import ReceptionControl from "@/lib/models/reception-control.model";
 import Room from "@/lib/models/room.model";
+import TravelerRecord from "@/lib/models/traveler.model";
 import "@/lib/models/user.model";
 import {
   buildFullReconciliationReport,
@@ -82,7 +83,7 @@ export async function GET(req: NextRequest) {
       resolveReconciliationWindow(fechaParam);
 
     // Todas las consultas en paralelo con .lean() y proyección mínima para bajo consumo
-    const [payments, withdrawals, controls, rooms] = await Promise.all([
+    const [payments, withdrawals, controls, rooms, travelers] = await Promise.all([
       (Payment as any)
         .find({ createdAt: { $gte: startDate, $lte: endDate } })
         .select(
@@ -106,6 +107,13 @@ export async function GET(req: NextRequest) {
         .sort({ updatedAt: 1, createdAt: 1 })
         .lean(),
       (Room as any).find({}).select("roomNumber hotel").lean(),
+      (TravelerRecord as any)
+        .find({ createdAt: { $gte: startDate, $lte: endDate } })
+        .select(
+          "roomNumber headquarters name amountPaid paymentMethod reservationLocation reservedNights date arrivalTime user createdAt"
+        )
+        .populate("user", "firstName lastName")
+        .lean(),
     ]);
 
     const report = buildFullReconciliationReport({
@@ -117,6 +125,7 @@ export async function GET(req: NextRequest) {
       withdrawals,
       controls,
       rooms,
+      travelers,
     });
 
     let emailSent = false;

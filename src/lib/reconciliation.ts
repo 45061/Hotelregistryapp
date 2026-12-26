@@ -94,6 +94,93 @@ export interface RawRoom {
   hotel?: string;
 }
 
+export interface RawTraveler {
+  _id?: string;
+  roomNumber?: string;
+  headquarters?: string;
+  name?: string;
+  amountPaid?: number;
+  paymentMethod?: string;
+  reservationLocation?: string;
+  reservedNights?: number;
+  date?: Date | string;
+  arrivalTime?: string;
+  user?: RawUserRef | string | null;
+  createdAt?: Date | string;
+}
+
+export interface NormalizedTravelerRecord {
+  hotel: string;
+  roomNumber: string;
+  roomLabel: string;
+  travelerName: string;
+  amount: number;
+  method: string;
+  rawMethod: string;
+  reservationLocation: string;
+  reservedNights: number;
+  userName: string;
+  arrivalTime: string;
+  createdAtFormatted: string;
+  isPendingDebt: boolean;
+}
+
+export type TravelerRoomMatchStatus =
+  | "CONCUERDA"
+  | "DIFERENCIA_MONTO"
+  | "DIFERENCIA_MEDIO_PAGO"
+  | "SOLO_EN_VIAJEROS"
+  | "SOLO_EN_CAJA";
+
+export interface TravelerRoomComparison {
+  hotel: string;
+  roomNumber: string;
+  roomLabel: string;
+  status: TravelerRoomMatchStatus;
+  travelerTotal: number;
+  cajaTotal: number;
+  controlTotal: number | null;
+  difference: number; // cajaTotal - travelerTotal
+  travelerByMethod: Record<string, number>;
+  cajaByMethod: Record<string, number>;
+  travelerItems: NormalizedTravelerRecord[];
+  cajaItems: NormalizedCajaIncome[];
+  observations: string[];
+}
+
+export interface TravelerHotelSummary {
+  hotel: string;
+  travelerTotal: number;
+  cajaTotal: number;
+  difference: number;
+  matchedRooms: number;
+  discrepancyRooms: number;
+  pendingDebtsCount: number;
+  pendingDebtsTotal: number;
+}
+
+export interface TravelerReconciliation {
+  concuerda: boolean;
+  hasPendingDebts: boolean;
+  hasControlReference: boolean;
+  summary: {
+    travelersPaidTotal: number;
+    cajaRoomTotal: number;
+    diferenciaCajaVsViajeros: number;
+    cajaExcludedNonRoomTotal: number;
+    pendingDebtsCount: number;
+    pendingDebtsTotal: number;
+    totalHabitacionesEvaluadas: number;
+    habitacionesConcuerdan: number;
+    habitacionesConDiferencia: number;
+  };
+  hotelSummaries: TravelerHotelSummary[];
+  byMethod: MethodComparison[];
+  pendingDebts: NormalizedTravelerRecord[];
+  discrepancyRooms: TravelerRoomComparison[];
+  matchedRooms: TravelerRoomComparison[];
+}
+
 export interface NormalizedCajaIncome {
   hotel: string;
   roomNumber: string;
@@ -258,6 +345,7 @@ export interface FullReconciliationReport {
   allControlsMeta: ControlMetadata[];
   alertMessage: string | null;
   reconciliations: SingleReconciliation[];
+  travelerReconciliation: TravelerReconciliation;
   cajaOnlySummary: CajaOnlySummary;
   overallConcuerda: boolean;
 }
@@ -550,6 +638,16 @@ function areMethodMapsEqual(
     }
   }
   return true;
+}
+
+function haveSameMethodKeys(
+  a: Record<string, number>,
+  b: Record<string, number>
+): boolean {
+  const keysA = Object.keys(a).sort();
+  const keysB = Object.keys(b).sort();
+  if (keysA.length !== keysB.length) return false;
+  return keysA.every((k, idx) => k === keysB[idx]);
 }
 
 function buildMethodComparisons(
@@ -852,7 +950,7 @@ function reconcileAgainstSingleControl(
       observations.push(
         `Diferencia de monto: Caja ${formatCOP(cajaTotal)} vs Control ${formatCOP(controlTotal)} (dif: ${formatCOP(difference)}).`
       );
-      if (!areMethodMapsEqual(cajaByMethod, controlByMethod)) {
+      if (!haveSameMethodKeys(cajaByMethod, controlByMethod)) {
         observations.push("Además existen diferencias en los medios de pago registrados.");
       }
     } else if (!areMethodMapsEqual(cajaByMethod, controlByMethod)) {
@@ -946,6 +1044,332 @@ function reconcileAgainstSingleControl(
   };
 }
 
+function normalizeTravelerMethod(
+  rawMethod?: string | null,
+  reservationLocation?: string | null
+): { method: string; isPendingDebt: boolean } {
+  const cleaned = String(rawMethod || "").trim();
+  const key = cleaned
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9]/g, "");
+
+  if (key === "debe") {
+    return { method: "Debe", isPendingDebt: true };
+  }
+
+  const normalized = normalizePaymentMethod(cleaned);
+  const locationKey = String(reservationLocation || "")
+    .trim()
+    .toLowerCase();
+
+  // En el formulario de viajeros no existe "AirBnb" como método de pago (usan "Ota Colect" + ubicación "Airbnb"),
+  // mientras que en Caja y Control sí se selecciona "AirBnb".
+  if (normalized === "Ota Colect" && locationKey.includes("airbnb")) {
+    return { method: "AirBnb", isPendingDebt: false };
+  }
+
+  return { method: normalized, isPendingDebt: false };
+}
+
+function isRoomReason(reasonOfPay?: string | null): boolean {
+  const key = String(reasonOfPay || "")
+    .trim()
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "");
+  return key === "habitacion" || key === "pago habitacion";
+}
+
+function normalizeTravelers(
+  travelers: RawTraveler[],
+  roomHotelMap: Record<string, string>
+): NormalizedTravelerRecord[] {
+  return travelers.map((t) => {
+    const rawRoom = String(t.roomNumber || "").trim();
+    const resolved = resolveRoomFromPayment(rawRoom, roomHotelMap);
+    const hotel =
+      resolved.hotel !== "Otros / General"
+        ? resolved.hotel
+        : String(t.headquarters || "").trim() || "Otros / General";
+    const { method, isPendingDebt } = normalizeTravelerMethod(
+      t.paymentMethod,
+      t.reservationLocation
+    );
+
+    return {
+      hotel,
+      roomNumber: resolved.roomNumber,
+      roomLabel: resolved.roomLabel,
+      travelerName: String(t.name || "").trim() || "Sin nombre",
+      amount: Number(t.amountPaid) || 0,
+      method,
+      rawMethod: String(t.paymentMethod || "").trim(),
+      reservationLocation: String(t.reservationLocation || "").trim() || "N/A",
+      reservedNights: Number(t.reservedNights) || 0,
+      userName: formatUserName(t.user),
+      arrivalTime: String(t.arrivalTime || "").trim() || "N/A",
+      createdAtFormatted: formatDateTimeColombia(t.createdAt),
+      isPendingDebt,
+    };
+  });
+}
+
+function reconcileTravelersAgainstCaja(
+  cajaIncomes: NormalizedCajaIncome[],
+  travelers: RawTraveler[],
+  roomHotelMap: Record<string, string>,
+  referenceControl?: RawReceptionControl | null
+): TravelerReconciliation {
+  const normalizedTravelers = normalizeTravelers(travelers, roomHotelMap);
+
+  const pendingDebts = normalizedTravelers
+    .filter((t) => t.isPendingDebt)
+    .sort((a, b) => {
+      const rankDiff = hotelSortRank(a.hotel) - hotelSortRank(b.hotel);
+      if (rankDiff !== 0) return rankDiff;
+      return a.roomNumber.localeCompare(b.roomNumber, "es", { numeric: true });
+    });
+
+  const paidTravelers = normalizedTravelers.filter(
+    (t) => !t.isPendingDebt && t.amount !== 0
+  );
+
+  const cajaRoomIncomes = cajaIncomes.filter((i) => isRoomReason(i.reasonOfPay));
+  const cajaExcludedNonRoomTotal = cajaIncomes
+    .filter((i) => !isRoomReason(i.reasonOfPay))
+    .reduce((acc, i) => acc + i.amount, 0);
+
+  // Mapa opcional con los totales por habitación del control de recepción de referencia (para ver los 3 valores)
+  const controlRoomTotals = new Map<string, number>();
+  const hasControlReference = Boolean(referenceControl);
+  if (referenceControl) {
+    const controlIncomes = normalizeControlIncomes(
+      referenceControl.ingresos,
+      roomHotelMap
+    );
+    for (const item of controlIncomes) {
+      const key = `${item.hotel}||${item.roomNumber}`;
+      controlRoomTotals.set(key, (controlRoomTotals.get(key) || 0) + item.amount);
+    }
+  }
+
+  const travelersByRoom = new Map<string, NormalizedTravelerRecord[]>();
+  const cajaByRoom = new Map<string, NormalizedCajaIncome[]>();
+  const roomMeta = new Map<
+    string,
+    { hotel: string; roomNumber: string; roomLabel: string }
+  >();
+
+  const travelerMethodTotals: Record<string, number> = {};
+  const cajaMethodTotals: Record<string, number> = {};
+
+  for (const t of paidTravelers) {
+    const key = `${t.hotel}||${t.roomNumber}`;
+    if (!travelersByRoom.has(key)) travelersByRoom.set(key, []);
+    travelersByRoom.get(key)!.push(t);
+    roomMeta.set(key, {
+      hotel: t.hotel,
+      roomNumber: t.roomNumber,
+      roomLabel: t.roomLabel,
+    });
+    travelerMethodTotals[t.method] =
+      (travelerMethodTotals[t.method] || 0) + t.amount;
+  }
+
+  for (const c of cajaRoomIncomes) {
+    const key = `${c.hotel}||${c.roomNumber}`;
+    if (!cajaByRoom.has(key)) cajaByRoom.set(key, []);
+    cajaByRoom.get(key)!.push(c);
+    if (!roomMeta.has(key)) {
+      roomMeta.set(key, {
+        hotel: c.hotel,
+        roomNumber: c.roomNumber,
+        roomLabel: c.roomLabel,
+      });
+    }
+    cajaMethodTotals[c.method] = (cajaMethodTotals[c.method] || 0) + c.amount;
+  }
+
+  const allKeys = Array.from(roomMeta.keys()).sort((ka, kb) => {
+    const ma = roomMeta.get(ka)!;
+    const mb = roomMeta.get(kb)!;
+    const rankDiff = hotelSortRank(ma.hotel) - hotelSortRank(mb.hotel);
+    if (rankDiff !== 0) return rankDiff;
+    const hotelDiff = ma.hotel.localeCompare(mb.hotel);
+    if (hotelDiff !== 0) return hotelDiff;
+    return ma.roomNumber.localeCompare(mb.roomNumber, "es", { numeric: true });
+  });
+
+  const matchedRooms: TravelerRoomComparison[] = [];
+  const discrepancyRooms: TravelerRoomComparison[] = [];
+
+  const hotelSummaryMap = new Map<string, TravelerHotelSummary>();
+  const ensureHotel = (hotel: string) => {
+    if (!hotelSummaryMap.has(hotel)) {
+      hotelSummaryMap.set(hotel, {
+        hotel,
+        travelerTotal: 0,
+        cajaTotal: 0,
+        difference: 0,
+        matchedRooms: 0,
+        discrepancyRooms: 0,
+        pendingDebtsCount: 0,
+        pendingDebtsTotal: 0,
+      });
+    }
+    return hotelSummaryMap.get(hotel)!;
+  };
+
+  for (const debt of pendingDebts) {
+    const h = ensureHotel(debt.hotel);
+    h.pendingDebtsCount += 1;
+    h.pendingDebtsTotal += debt.amount;
+  }
+
+  for (const key of allKeys) {
+    const meta = roomMeta.get(key)!;
+    const travelerItems = travelersByRoom.get(key) || [];
+    const cajaItems = cajaByRoom.get(key) || [];
+
+    const travelerTotal = travelerItems.reduce((acc, i) => acc + i.amount, 0);
+    const cajaTotal = cajaItems.reduce((acc, i) => acc + i.amount, 0);
+    const difference = cajaTotal - travelerTotal;
+    const controlTotal = hasControlReference
+      ? controlRoomTotals.get(key) || 0
+      : null;
+
+    const travelerByMethod: Record<string, number> = {};
+    travelerItems.forEach((i) => {
+      travelerByMethod[i.method] = (travelerByMethod[i.method] || 0) + i.amount;
+    });
+
+    const cajaByMethod: Record<string, number> = {};
+    cajaItems.forEach((i) => {
+      cajaByMethod[i.method] = (cajaByMethod[i.method] || 0) + i.amount;
+    });
+
+    let status: TravelerRoomMatchStatus;
+    const observations: string[] = [];
+
+    if (travelerItems.length > 0 && cajaItems.length === 0) {
+      status = "SOLO_EN_VIAJEROS";
+      observations.push(
+        `Viajero registrado con pago (${formatCOP(
+          travelerTotal
+        )}), pero NO aparece pago de habitación en Caja.`
+      );
+    } else if (travelerItems.length === 0 && cajaItems.length > 0) {
+      status = "SOLO_EN_CAJA";
+      observations.push(
+        `Pago de habitación registrado en Caja (${formatCOP(
+          cajaTotal
+        )}), sin registro nuevo de viajero en este turno (puede ser noche adicional/renovación o huésped sin registrar).`
+      );
+    } else if (Math.round(difference) !== 0) {
+      status = "DIFERENCIA_MONTO";
+      observations.push(
+        `Diferencia de monto: Caja Hab. ${formatCOP(
+          cajaTotal
+        )} vs Registro Viajeros ${formatCOP(travelerTotal)} (dif: ${formatCOP(
+          difference
+        )}).`
+      );
+      if (travelerItems.length > 1) {
+        observations.push(
+          `Atención: existen ${travelerItems.length} registros de viajero en esta habitación (verificar si hay duplicado).`
+        );
+      }
+      if (!haveSameMethodKeys(cajaByMethod, travelerByMethod)) {
+        observations.push("Además difieren los medios de pago registrados.");
+      }
+    } else if (!areMethodMapsEqual(cajaByMethod, travelerByMethod)) {
+      status = "DIFERENCIA_MEDIO_PAGO";
+      const cajaStr = Object.entries(cajaByMethod)
+        .map(([m, v]) => `${m}: ${formatCOP(v)}`)
+        .join(", ");
+      const travStr = Object.entries(travelerByMethod)
+        .map(([m, v]) => `${m}: ${formatCOP(v)}`)
+        .join(", ");
+      observations.push(
+        `El monto coincide (${formatCOP(
+          cajaTotal
+        )}), pero difiere el medio de pago. Caja [${cajaStr}] vs Viajeros [${travStr}].`
+      );
+    } else {
+      status = "CONCUERDA";
+      observations.push("Monto y medio de pago coinciden entre Viajeros y Caja.");
+    }
+
+    const comparison: TravelerRoomComparison = {
+      hotel: meta.hotel,
+      roomNumber: meta.roomNumber,
+      roomLabel: meta.roomLabel,
+      status,
+      travelerTotal,
+      cajaTotal,
+      controlTotal,
+      difference,
+      travelerByMethod,
+      cajaByMethod,
+      travelerItems,
+      cajaItems,
+      observations,
+    };
+
+    const hotelSum = ensureHotel(meta.hotel);
+    hotelSum.travelerTotal += travelerTotal;
+    hotelSum.cajaTotal += cajaTotal;
+    hotelSum.difference += difference;
+
+    if (status === "CONCUERDA") {
+      matchedRooms.push(comparison);
+      hotelSum.matchedRooms += 1;
+    } else {
+      discrepancyRooms.push(comparison);
+      hotelSum.discrepancyRooms += 1;
+    }
+  }
+
+  const hotelSummaries = Array.from(hotelSummaryMap.values()).sort(
+    (a, b) => hotelSortRank(a.hotel) - hotelSortRank(b.hotel) || a.hotel.localeCompare(b.hotel)
+  );
+
+  // Nota: buildMethodComparisons toma (cajaMap, otherMap) => cajaTotal - otherTotal
+  const byMethod = buildMethodComparisons(cajaMethodTotals, travelerMethodTotals);
+
+  const travelersPaidTotal = paidTravelers.reduce((acc, t) => acc + t.amount, 0);
+  const cajaRoomTotal = cajaRoomIncomes.reduce((acc, i) => acc + i.amount, 0);
+  const diferenciaCajaVsViajeros = cajaRoomTotal - travelersPaidTotal;
+  const pendingDebtsTotal = pendingDebts.reduce((acc, d) => acc + d.amount, 0);
+
+  const concuerda =
+    discrepancyRooms.length === 0 && Math.round(diferenciaCajaVsViajeros) === 0;
+
+  return {
+    concuerda,
+    hasPendingDebts: pendingDebts.length > 0,
+    hasControlReference,
+    summary: {
+      travelersPaidTotal,
+      cajaRoomTotal,
+      diferenciaCajaVsViajeros,
+      cajaExcludedNonRoomTotal,
+      pendingDebtsCount: pendingDebts.length,
+      pendingDebtsTotal,
+      totalHabitacionesEvaluadas: matchedRooms.length + discrepancyRooms.length,
+      habitacionesConcuerdan: matchedRooms.length,
+      habitacionesConDiferencia: discrepancyRooms.length,
+    },
+    hotelSummaries,
+    byMethod,
+    pendingDebts,
+    discrepancyRooms,
+    matchedRooms,
+  };
+}
+
 export function buildFullReconciliationReport(params: {
   controlDate: string;
   startDate: Date;
@@ -955,9 +1379,19 @@ export function buildFullReconciliationReport(params: {
   withdrawals: RawWithdraw[];
   controls: RawReceptionControl[];
   rooms: RawRoom[];
+  travelers?: RawTraveler[];
 }): FullReconciliationReport {
-  const { controlDate, startDate, endDate, windowLabel, payments, withdrawals, controls, rooms } =
-    params;
+  const {
+    controlDate,
+    startDate,
+    endDate,
+    windowLabel,
+    payments,
+    withdrawals,
+    controls,
+    rooms,
+    travelers = [],
+  } = params;
 
   const roomHotelMap = buildRoomHotelMap(rooms);
   const cajaIncomes = normalizeCajaIncomes(payments, roomHotelMap);
@@ -970,6 +1404,18 @@ export function buildFullReconciliationReport(params: {
     const timeB = new Date(b.updatedAt || b.createdAt || 0).getTime();
     return timeA - timeB;
   });
+
+  const referenceControl =
+    sortedControls.length > 0
+      ? sortedControls[sortedControls.length - 1]
+      : null;
+
+  const travelerReconciliation = reconcileTravelersAgainstCaja(
+    cajaIncomes,
+    travelers,
+    roomHotelMap,
+    referenceControl
+  );
 
   const allControlsMeta = sortedControls.map((ctrl, idx) => buildControlMeta(ctrl, idx + 1));
 
@@ -984,6 +1430,7 @@ export function buildFullReconciliationReport(params: {
       allControlsMeta: [],
       alertMessage: `ALERTA: No se presentó ningún control de caja en recepción para la fecha ${controlDate}.`,
       reconciliations: [],
+      travelerReconciliation,
       cajaOnlySummary,
       overallConcuerda: false,
     };
@@ -1008,8 +1455,9 @@ export function buildFullReconciliationReport(params: {
       allControlsMeta,
       alertMessage: null,
       reconciliations: [single],
+      travelerReconciliation,
       cajaOnlySummary,
-      overallConcuerda: single.concuerda,
+      overallConcuerda: single.concuerda && travelerReconciliation.concuerda,
     };
   }
 
@@ -1039,8 +1487,10 @@ export function buildFullReconciliationReport(params: {
       allControlsMeta,
       alertMessage: `AVISO: Se registraron 2 controles de caja para la fecha ${controlDate}. Se presenta un informe de cruce individual por cada uno.`,
       reconciliations: [first, second],
+      travelerReconciliation,
       cajaOnlySummary,
-      overallConcuerda: first.concuerda && second.concuerda,
+      overallConcuerda:
+        first.concuerda && second.concuerda && travelerReconciliation.concuerda,
     };
   }
 
@@ -1064,7 +1514,9 @@ export function buildFullReconciliationReport(params: {
     allControlsMeta,
     alertMessage: `ALERTA: Se registraron ${sortedControls.length} controles de caja para la fecha ${controlDate} (más de dos). El cruce se realizó únicamente con el último registro guardado (#${sortedControls.length}, por ${allControlsMeta[lastIndex].userName} el ${allControlsMeta[lastIndex].updatedAtFormatted}).`,
     reconciliations: [lastReconciliation],
+    travelerReconciliation,
     cajaOnlySummary,
-    overallConcuerda: lastReconciliation.concuerda,
+    overallConcuerda:
+      lastReconciliation.concuerda && travelerReconciliation.concuerda,
   };
 }
